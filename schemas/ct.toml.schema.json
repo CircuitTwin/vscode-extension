@@ -1,0 +1,75 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://circuittwin.ai/schemas/ct.toml.schema.json",
+  "title": "CircuitTwin Workspace Configuration (ct.toml)",
+  "description": "Configuration schema for CircuitTwin firmware simulation, board import, fault matrices, and MCP integration.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "project": {
+      "type": "object",
+      "description": "Project identity and default connection settings.",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "Human-readable firmware project name." },
+        "board": { "type": "string", "minLength": 1, "description": "Default built-in or imported CircuitTwin board ID." },
+        "target_mcu": { "type": "string", "description": "Microcontroller part number (e.g. STM32F767ZI, RP2040)." },
+        "server": { "type": "string", "format": "uri", "description": "CircuitTwin server URL (default: https://app.circuittwin.ai)." }
+      }
+    },
+    "board": {
+      "type": "object",
+      "description": "Board twin document and KiCad/Altium CAD import paths.",
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "description": "Board identifier or workspace board ID." },
+        "path": { "type": "string", "description": "Path to a ct.board/1 JSON document relative to ct.toml." },
+        "cad_source": { "type": "string", "description": "Path to KiCad (.kicad_sch/.kicad_pcb), Altium netlist, ODB++, or IPC-2581 folder/file." },
+        "import_out": { "type": "string", "default": ".circuittwin/boards", "description": "Output directory for imported board documents and reports." }
+      }
+    },
+    "firmware": {
+      "type": "object",
+      "description": "Firmware ELF/HEX image and optional workspace build task.",
+      "additionalProperties": false,
+      "properties": {
+        "elf": { "type": "string", "description": "Path to the firmware ELF/HEX executable." },
+        "build_task": { "type": "string", "description": "VS Code task label to run before simulation." }
+      }
+    },
+    "run": {
+      "type": "object",
+      "description": "Simulation runtime and trace export options.",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "type": "string", "enum": ["local", "cloud"], "default": "local", "description": "Default simulation execution target." },
+        "max_ms": { "type": "integer", "minimum": 1, "maximum": 600000, "default": 1000, "description": "Virtual time limit in milliseconds." },
+        "timing": { "type": "string", "enum": ["functional", "cycle-approximate"], "default": "functional", "description": "CPU timing mode." },
+        "unmodelled": { "type": "string", "enum": ["allow", "behavioural", "strict"], "default": "behavioural", "description": "Policy when firmware touches an unmodelled peripheral." },
+        "vcd": { "type": "string", "description": "Optional VCD waveform output file path." },
+        "trace": { "type": "string", "description": "Optional instruction trace output file path." },
+        "errata": { "type": "string", "default": "off", "description": "Silicon errata setting (off, rev:<rev>, or ids:<id>,...)." }
+      }
+    },
+    "test": {
+      "type": "object",
+      "description": "Suite and fault-matrix verification configuration.",
+      "additionalProperties": false,
+      "properties": {
+        "suite": { "type": "string", "description": "Default ct.test-suite/1 YAML/JSON file." },
+        "matrix": { "type": "string", "description": "Default ct.test-matrix/1 fault-matrix YAML/JSON file." },
+        "out_dir": { "type": "string", "default": ".circuittwin/results", "description": "Output directory for JUnit, SARIF, JSON, and Markdown reports." },
+        "workers": { "type": "integer", "minimum": 1, "description": "Parallel local matrix workers." }
+      }
+    },
+    "mcp": {
+      "type": "object",
+      "description": "Model Context Protocol server settings for coding agents.",
+      "additionalProperties": false,
+      "properties": {
+        "server_name": { "type": "string", "default": "circuittwin-local", "description": "Server key in .vscode/mcp.json or .cursor/mcp.json." },
+        "allow_cloud": { "type": "boolean", "default": false, "description": "Include hosted cloud tools alongside local simulation tools." }
+      }
+    }
+  }
+}

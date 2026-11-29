@@ -1,0 +1,391 @@
+{
+  "name": "circuittwin-board",
+  "displayName": "CircuitTwin Board",
+  "description": "Simulate firmware, import KiCad/Altium boards, run fault matrices, connect MCP servers, and debug virtual silicon from VS Code, Cursor, and Code Composer Studio 20+.",
+  "version": "0.1.0",
+  "publisher": "circuittwin",
+  "license": "MIT",
+  "icon": "icon.png",
+  "galleryBanner": {
+    "color": "#0A1B20",
+    "theme": "dark"
+  },
+  "homepage": "https://circuittwin.ai/docs/ide",
+  "bugs": {
+    "url": "https://circuittwin.ai/docs/troubleshooting",
+    "email": "support@circuittwin.ai"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CircuitTwin/vscode-extension.git"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Debuggers",
+    "Testing",
+    "Other"
+  ],
+  "keywords": [
+    "circuittwin",
+    "embedded",
+    "firmware",
+    "simulation",
+    "gdb",
+    "cortex-m",
+    "stm32",
+    "esp32",
+    "rp2040",
+    "kicad",
+    "altium",
+    "mcp"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onDebugResolve:circuittwin",
+    "onDebugDynamicConfigurations:circuittwin",
+    "onView:circuittwin.boards",
+    "workspaceContains:ct.toml",
+    "onCommand:circuittwin.refreshBoards",
+    "onCommand:circuittwin.useBoard",
+    "onCommand:circuittwin.run",
+    "onCommand:circuittwin.runSimulation",
+    "onCommand:circuittwin.stopRun",
+    "onCommand:circuittwin.debug",
+    "onCommand:circuittwin.importBoard",
+    "onCommand:circuittwin.runFaultMatrix",
+    "onCommand:circuittwin.openBoardView",
+    "onCommand:circuittwin.connectMcp",
+    "onCommand:circuittwin.registerMcp",
+    "onCommand:circuittwin.statusMenu",
+    "onCommand:circuittwin.checkSignIn",
+    "onCommand:circuittwin.signIn"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "circuittwin",
+          "title": "CircuitTwin",
+          "icon": "media/board.svg"
+        }
+      ]
+    },
+    "views": {
+      "circuittwin": [
+        {
+          "id": "circuittwin.boards",
+          "name": "Boards"
+        }
+      ]
+    },
+    "jsonValidation": [
+      {
+        "fileMatch": "ct.config.json",
+        "url": "./schemas/ct.toml.schema.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "circuittwin.refreshBoards",
+        "title": "Refresh",
+        "category": "CircuitTwin",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "circuittwin.useBoard",
+        "title": "Use for Workspace",
+        "category": "CircuitTwin"
+      },
+      {
+        "command": "circuittwin.runSimulation",
+        "title": "Run Firmware Simulation",
+        "category": "CircuitTwin",
+        "icon": "$(play)"
+      },
+      {
+        "command": "circuittwin.run",
+        "title": "Run on CircuitTwin Board",
+        "category": "CircuitTwin",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "circuittwin.stopRun",
+        "title": "Stop Run",
+        "category": "CircuitTwin",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "circuittwin.debug",
+        "title": "Debug on CircuitTwin Board",
+        "category": "CircuitTwin",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "circuittwin.importBoard",
+        "title": "Import KiCad/Altium Board",
+        "category": "CircuitTwin",
+        "icon": "$(circuit-board)"
+      },
+      {
+        "command": "circuittwin.openBoardView",
+        "title": "Open Live Board View",
+        "category": "CircuitTwin",
+        "icon": "$(preview)"
+      },
+      {
+        "command": "circuittwin.runFaultMatrix",
+        "title": "Run Fault Matrix",
+        "category": "CircuitTwin",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "circuittwin.connectMcp",
+        "title": "Connect MCP Server",
+        "category": "CircuitTwin",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "circuittwin.registerMcp",
+        "title": "Register Local MCP Server for Agents",
+        "category": "CircuitTwin"
+      },
+      {
+        "command": "circuittwin.statusMenu",
+        "title": "Quick Menu",
+        "category": "CircuitTwin"
+      },
+      {
+        "command": "circuittwin.checkSignIn",
+        "title": "Check Sign-in",
+        "category": "CircuitTwin"
+      },
+      {
+        "command": "circuittwin.signIn",
+        "title": "Sign In",
+        "category": "CircuitTwin"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "circuittwin.refreshBoards",
+          "when": "view == circuittwin.boards",
+          "group": "navigation@1"
+        },
+        {
+          "command": "circuittwin.runSimulation",
+          "when": "view == circuittwin.boards",
+          "group": "navigation@2"
+        },
+        {
+          "command": "circuittwin.openBoardView",
+          "when": "view == circuittwin.boards",
+          "group": "navigation@3"
+        },
+        {
+          "command": "circuittwin.debug",
+          "when": "view == circuittwin.boards",
+          "group": "navigation@4"
+        },
+        {
+          "command": "circuittwin.stopRun",
+          "when": "view == circuittwin.boards && circuittwin.running",
+          "group": "navigation@5"
+        },
+        {
+          "command": "circuittwin.importBoard",
+          "when": "view == circuittwin.boards"
+        },
+        {
+          "command": "circuittwin.runFaultMatrix",
+          "when": "view == circuittwin.boards"
+        },
+        {
+          "command": "circuittwin.connectMcp",
+          "when": "view == circuittwin.boards"
+        },
+        {
+          "command": "circuittwin.signIn",
+          "when": "view == circuittwin.boards"
+        },
+        {
+          "command": "circuittwin.checkSignIn",
+          "when": "view == circuittwin.boards"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "circuittwin.useBoard",
+          "when": "view == circuittwin.boards && viewItem == board"
+        },
+        {
+          "command": "circuittwin.runSimulation",
+          "when": "view == circuittwin.boards && viewItem == board",
+          "group": "inline@1"
+        },
+        {
+          "command": "circuittwin.debug",
+          "when": "view == circuittwin.boards && viewItem == board",
+          "group": "inline@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "circuittwin.useBoard",
+          "when": "false"
+        },
+        {
+          "command": "circuittwin.statusMenu",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "CircuitTwin",
+      "properties": {
+        "circuittwin.ctPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "The ct executable. Blank auto-detects installed ct across Windows, macOS, Linux, and PATH."
+        },
+        "circuittwin.server": {
+          "type": "string",
+          "default": "",
+          "description": "CircuitTwin server, for example https://app.circuittwin.ai. Blank uses the server ct is signed in to."
+        },
+        "circuittwin.executionMode": {
+          "type": "string",
+          "enum": ["ask", "local", "cloud"],
+          "default": "ask",
+          "description": "Default target for CircuitTwin: Run Firmware Simulation (ask, local ct run, or hosted cloud)."
+        },
+        "circuittwin.board": {
+          "type": "string",
+          "default": "",
+          "description": "Board id or .board.json path used by Run and Debug when none is given."
+        },
+        "circuittwin.executable": {
+          "type": "string",
+          "default": "",
+          "description": "Firmware ELF, absolute or relative to the workspace folder. Blank picks from workspace .elf files."
+        },
+        "circuittwin.buildTask": {
+          "type": "string",
+          "default": "",
+          "description": "Label of a task that builds the firmware; Run executes it first."
+        },
+        "circuittwin.runMs": {
+          "type": "integer",
+          "default": 1000,
+          "minimum": 1,
+          "maximum": 600000,
+          "description": "Virtual time a run gets, in milliseconds."
+        },
+        "circuittwin.gdbPort": {
+          "type": "integer",
+          "default": 3333,
+          "minimum": 1024,
+          "maximum": 65535,
+          "description": "Loopback port of the debug bridge."
+        },
+        "circuittwin.gdbPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "arm-none-eabi-gdb handed to Cortex-Debug. Blank uses Cortex-Debug's own setting."
+        }
+      }
+    },
+    "debuggers": [
+      {
+        "type": "circuittwin",
+        "label": "CircuitTwin Board",
+        "languages": [
+          "c",
+          "cpp"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "board": {
+                "type": "string",
+                "description": "Board id (ct cloud board list). Default: circuittwin.board, else a picker."
+              },
+              "executable": {
+                "type": "string",
+                "description": "Firmware ELF that GDB loads. Default: circuittwin.executable, else a picker."
+              },
+              "port": {
+                "type": "integer",
+                "description": "Loopback port of the debug bridge. Default: circuittwin.gdbPort."
+              },
+              "gdbPath": {
+                "type": "string",
+                "description": "arm-none-eabi-gdb. Default: circuittwin.gdbPath, else Cortex-Debug's setting."
+              },
+              "svdFile": {
+                "type": "string",
+                "description": "Device SVD for Cortex-Debug's peripheral view."
+              },
+              "device": {
+                "type": "string",
+                "description": "Device name shown by Cortex-Debug."
+              },
+              "runToEntryPoint": {
+                "type": "string",
+                "default": "main",
+                "description": "Function to stop at after load."
+              },
+              "preLaunchTask": {
+                "type": "string",
+                "description": "Task run before GDB starts, typically the build."
+              },
+              "debuggerArgs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Extra GDB command-line arguments, after '-iex \"set remotetimeout 60\"'."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "circuittwin",
+            "request": "launch",
+            "name": "CircuitTwin: debug on board",
+            "runToEntryPoint": "main"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "CircuitTwin: debug on board",
+            "description": "Debug the firmware on a CircuitTwin virtual board through Cortex-Debug.",
+            "body": {
+              "type": "circuittwin",
+              "request": "launch",
+              "name": "CircuitTwin: debug on board",
+              "executable": "^\"\\${workspaceFolder}/build/firmware.elf\"",
+              "runToEntryPoint": "main"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "vscode:prepublish": "npm run compile",
+    "package": "npm run compile && vsce package --no-dependencies --out ../../target/ide-vscode/"
+  },
+  "devDependencies": {
+    "@types/node": "^18.19.0",
+    "@types/vscode": "~1.80.0",
+    "@vscode/vsce": "^3.2.0",
+    "typescript": "~5.6.0"
+  }
+}

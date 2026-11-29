@@ -1,0 +1,6 @@
+src/**
+node_modules/**
+tsconfig.json
+build.ps1
+.gitignore
+**/*.map
