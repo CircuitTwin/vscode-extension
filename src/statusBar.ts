@@ -3,6 +3,7 @@
  * active run/matrix state, and Problems panel counts.
  */
 import * as vscode from 'vscode';
+import * as boards from './boards';
 import * as ct from './ct';
 import { DiagnosticsManager } from './diagnostics';
 import * as tomlConfig from './tomlConfig';
@@ -35,10 +36,21 @@ export class StatusBarManager implements vscode.Disposable {
     this.update();
   }
 
+  /** Show `label` for as long as `work` takes. */
+  async during<T>(label: string, work: () => Thenable<T>): Promise<T> {
+    this.setBusy(label);
+    try {
+      return await work();
+    } finally {
+      this.setBusy(undefined);
+    }
+  }
+
   update(): void {
     const cfgBoard = vscode.workspace.getConfiguration('circuittwin').get<string>('board', '').trim();
     const toml = tomlConfig.loadWorkspaceConfig();
-    const board = cfgBoard || toml?.board?.id || toml?.project?.board || 'no board';
+    const chosen = cfgBoard || toml?.board?.id || toml?.project?.board;
+    const board = chosen ? boards.displayName(chosen) : 'no board';
     const counts = this.diagnostics.counts();
     const probSuffix =
       counts.errors > 0
@@ -67,7 +79,9 @@ export async function showStatusMenu(): Promise<void> {
   const choice = await vscode.window.showQuickPick(
     [
       { label: '$(play) Run Firmware Simulation', command: 'circuittwin.runSimulation' },
+      { label: '$(eye) Watch Firmware & Re-run (ct watch)', command: 'circuittwin.watch' },
       { label: '$(beaker) Run Fault Matrix', command: 'circuittwin.runFaultMatrix' },
+      { label: '$(new-file) Initialize Workspace (ct init)', command: 'circuittwin.initProject' },
       { label: '$(circuit-board) Import KiCad/Altium Board', command: 'circuittwin.importBoard' },
       { label: '$(preview) Open Live Board View', command: 'circuittwin.openBoardView' },
       { label: '$(plug) Connect MCP Server', command: 'circuittwin.connectMcp' },

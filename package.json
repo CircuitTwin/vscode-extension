@@ -2,7 +2,7 @@
   "name": "circuittwin-board",
   "displayName": "CircuitTwin Board",
   "description": "Simulate firmware, import KiCad/Altium boards, run fault matrices, connect MCP servers, and debug virtual silicon from VS Code, Cursor, and Code Composer Studio 20+.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "circuittwin",
   "license": "MIT",
   "icon": "icon.png",
@@ -47,6 +47,13 @@
     "onDebugDynamicConfigurations:circuittwin",
     "onView:circuittwin.boards",
     "workspaceContains:ct.toml",
+    "workspaceContains:**/ct/suite.yaml",
+    "workspaceContains:**/ct/suite.yml",
+    "workspaceContains:**/*.suite.yaml",
+    "workspaceContains:**/*.suite.yml",
+    "workspaceContains:**/*.matrix.json",
+    "workspaceContains:**/*.matrix.yaml",
+    "workspaceContains:**/*.matrix.yml",
     "onCommand:circuittwin.refreshBoards",
     "onCommand:circuittwin.useBoard",
     "onCommand:circuittwin.run",
@@ -56,6 +63,8 @@
     "onCommand:circuittwin.importBoard",
     "onCommand:circuittwin.runFaultMatrix",
     "onCommand:circuittwin.openBoardView",
+    "onCommand:circuittwin.initProject",
+    "onCommand:circuittwin.watch",
     "onCommand:circuittwin.connectMcp",
     "onCommand:circuittwin.registerMcp",
     "onCommand:circuittwin.statusMenu",
@@ -133,6 +142,18 @@
         "title": "Open Live Board View",
         "category": "CircuitTwin",
         "icon": "$(preview)"
+      },
+      {
+        "command": "circuittwin.initProject",
+        "title": "Initialize Workspace (ct init)",
+        "category": "CircuitTwin",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "circuittwin.watch",
+        "title": "Watch Firmware & Re-run (ct watch)",
+        "category": "CircuitTwin",
+        "icon": "$(eye)"
       },
       {
         "command": "circuittwin.runFaultMatrix",

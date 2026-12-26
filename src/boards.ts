@@ -1,7 +1,9 @@
 /** Boards of the signed-in workspace, the Boards view, and the board/ELF pickers. */
+import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import * as ct from './ct';
+import { CtTomlConfig } from './tomlConfig';
 
 /** A board of the signed-in workspace (`GET /api/v1/boards`). */
 export interface Board {
@@ -12,6 +14,19 @@ export interface Board {
 
 export function label(board: Board): string {
   return board.mcu ? `${board.name} (${board.mcu})` : board.name;
+}
+
+/** Names of the boards chosen in this workspace, whose ids mean nothing to a reader. */
+let names: vscode.Memento | undefined;
+
+export function keepNamesIn(state: vscode.Memento): void {
+  names = state;
+}
+
+/** How a board id or board file is shown. */
+export function displayName(board: string): string {
+  const id = path.basename(board).replace(/(\.board)?\.json$/, '');
+  return names?.get<string>(`board:${id}`) || id;
 }
 
 export async function list(token?: vscode.CancellationToken): Promise<Board[]> {
@@ -54,6 +69,9 @@ export class BoardsView implements vscode.TreeDataProvider<Node> {
       const item = new vscode.TreeItem(node.text);
       item.tooltip = node.tooltip ?? node.text;
       item.iconPath = new vscode.ThemeIcon('account');
+      if (node.text.startsWith('Not signed in')) {
+        item.command = { command: 'circuittwin.signIn', title: 'Sign In' };
+      }
       return item;
     }
     const item = new vscode.TreeItem(node.board.name);
@@ -96,13 +114,18 @@ export async function useForWorkspace(board: Board): Promise<void> {
   const target = vscode.workspace.workspaceFolders
     ? vscode.ConfigurationTarget.Workspace
     : vscode.ConfigurationTarget.Global;
+  await names?.update(`board:${board.id}`, board.name);
   await vscode.workspace.getConfiguration('circuittwin').update('board', board.id, target);
   void vscode.window.showInformationMessage(`${label(board)} is now the CircuitTwin board for this workspace.`);
 }
 
-/** The given board id, else the workspace's, else one the user picks. */
-export async function resolve(given?: string): Promise<string | undefined> {
-  const id = given?.trim() || vscode.workspace.getConfiguration('circuittwin').get<string>('board', '').trim();
+/**
+ * The given board id, else the workspace's, else the one in ct.toml, else one the user picks. A
+ * board file is passed over: the server runs only its own boards.
+ */
+export async function resolve(given?: string, fromToml?: string): Promise<string | undefined> {
+  const configured = vscode.workspace.getConfiguration('circuittwin').get<string>('board', '');
+  const id = [given, configured, fromToml].map((b) => b?.trim()).find((b) => b && !b.endsWith('.json'));
   if (id) {
     return id;
   }
@@ -118,6 +141,39 @@ export async function resolve(given?: string): Promise<string | undefined> {
     { placeHolder: 'CircuitTwin board', matchOnDetail: true }
   );
   return picked?.board.id;
+}
+
+/** The id the server gives a board of the workspace; built-in boards have names instead. */
+const RECORD_ID = /^([a-z]+_)?[0-9a-f]{8}-?([0-9a-f]{4}-?){3}[0-9a-f]{12}$/i;
+
+/**
+ * The board for a run on this computer: the given one, the workspace's, the one in ct.toml or one
+ * the user picks. `ct` runs board files and built-in boards here, so a board of the signed-in
+ * workspace is saved under `.circuittwin/boards` first, with the twins it uses.
+ */
+export async function resolveLocal(given?: string, cfg?: CtTomlConfig): Promise<string | undefined> {
+  const configured = vscode.workspace.getConfiguration('circuittwin').get<string>('board', '');
+  const board =
+    [given, configured, cfg?.board?.path, cfg?.board?.id, cfg?.project?.board].map((b) => b?.trim()).find(Boolean) ??
+    (await resolve());
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (!board || !RECORD_ID.test(board)) {
+    return board;
+  }
+  if (!folder) {
+    throw new ct.CtError('Open a workspace folder to run a board of your CircuitTwin workspace on this computer.');
+  }
+  const file = path.join(folder.uri.fsPath, '.circuittwin', 'boards', `${board}.board.json`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    await ct.call(['board', 'get', board, '--out', file]);
+  } catch (e) {
+    if (!fs.existsSync(file)) {
+      throw e;
+    }
+    void vscode.window.showWarningMessage(`CircuitTwin: using the saved copy of the board. ${(e as Error).message}`);
+  }
+  return file;
 }
 
 /** The given ELF, else circuittwin.executable, else one of the workspace's .elf files. */

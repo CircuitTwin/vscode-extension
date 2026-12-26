@@ -7,6 +7,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import * as boards from './boards';
 import * as ct from './ct';
 import * as tomlConfig from './tomlConfig';
 
@@ -18,6 +19,8 @@ export interface LastRunSummary {
   virtualTimeNs: string;
   mode: 'local' | 'cloud';
   consolePreview: string;
+  vcdPath?: string;
+  runUrl?: string;
 }
 
 interface LoadedBoardDetails {
@@ -51,16 +54,21 @@ export class BoardViewManager implements vscode.Disposable {
       this.render();
       return;
     }
+    const resourceRoots: vscode.Uri[] = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri);
     this.panel = vscode.window.createWebviewPanel(
       'circuittwin.boardView',
       'CircuitTwin: Live Board View',
       vscode.ViewColumn.Beside,
-      { enableScripts: true, retainContextWhenHidden: true }
+      {
+        enableScripts: true,
+        retainContextWhenHidden: true,
+        ...(resourceRoots.length > 0 ? { localResourceRoots: resourceRoots } : {}),
+      }
     );
     this.panel.onDidDispose(() => {
       this.panel = undefined;
     });
-    this.panel.webview.onDidReceiveMessage((msg: { command?: string }) => {
+    this.panel.webview.onDidReceiveMessage((msg: { command?: string; path?: string; url?: string }) => {
       switch (msg.command) {
         case 'runSimulation':
           void vscode.commands.executeCommand('circuittwin.runSimulation');
@@ -74,18 +82,23 @@ export class BoardViewManager implements vscode.Disposable {
         case 'connectMcp':
           void vscode.commands.executeCommand('circuittwin.connectMcp');
           break;
-        case 'openWebApp': {
-          const settings = vscode.workspace.getConfiguration('circuittwin');
-          const server =
-            settings.get<string>('server', '').trim().replace(/\/+$/, '') || 'https://app.circuittwin.ai';
-          const cfgBoard = settings.get<string>('board', '').trim();
-          const url =
-            cfgBoard && !cfgBoard.endsWith('.json')
-              ? `${server}/app/boards/${encodeURIComponent(cfgBoard)}`
-              : `${server}/app`;
-          void vscode.env.openExternal(vscode.Uri.parse(url));
+        case 'openVcd': {
+          if (msg.path && fs.existsSync(msg.path)) {
+            void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(msg.path));
+          } else {
+            void vscode.window.showWarningMessage('CircuitTwin: VCD waveform file no longer exists on disk.');
+          }
           break;
         }
+        case 'openRunUrl': {
+          if (msg.url && /^https?:\/\//.test(msg.url)) {
+            void vscode.env.openExternal(vscode.Uri.parse(msg.url));
+          }
+          break;
+        }
+        case 'openWebApp':
+          void openWebApp();
+          break;
         case 'refresh':
           this.render();
           break;
@@ -102,6 +115,45 @@ export class BoardViewManager implements vscode.Disposable {
     const nonce = crypto.randomBytes(16).toString('hex');
     const cspSource = this.panel.webview.cspSource;
     const toml = tomlConfig.loadWorkspaceConfig();
+    const webview = this.panel.webview;
+
+    const framePaths = discoverFramebuffers();
+    const vcdPaths = discoverVcds(this.lastRun);
+    const cacheBust = Date.now();
+
+    const frameCards =
+      framePaths.length > 0
+        ? framePaths
+            .map((fp) => {
+              const uri = webview.asWebviewUri(vscode.Uri.file(fp)).toString();
+              const label = relativeLabel(fp);
+              const written = new Date(safeMtime(fp)).toLocaleString();
+              return `<figure class="frame-item">
+                <figcaption><code>${esc(label)}</code> &middot; ${esc(written)}</figcaption>
+                <div class="frame-viewport"><img class="fb-img" src="${esc(uri)}?t=${cacheBust}" alt="${esc(label)}" /></div>
+              </figure>`;
+            })
+            .join('')
+        : '<p class="muted">No captured framebuffer PNGs found yet (looked in <code>.circuittwin/frames</code>, <code>.circuittwin/results</code>, and workspace root).</p>';
+
+    const vcdLinks = vcdPaths
+      .map(
+        (vp) =>
+          `<button class="secondary" data-cmd="openVcd" data-path="${esc(vp)}">Open VCD: ${esc(relativeLabel(vp))}</button>`
+      )
+      .join('');
+
+    const runUrlButton = this.lastRun?.runUrl
+      ? `<button class="secondary" data-cmd="openRunUrl" data-url="${esc(this.lastRun.runUrl)}">Open Hosted Run</button>`
+      : '';
+
+    const artifactsBlock =
+      vcdLinks || runUrlButton
+        ? `<div class="card" style="margin-bottom: 14px;">
+            <h3>Waveforms &amp; Hosted Links</h3>
+            <div class="actions">${runUrlButton}${vcdLinks}</div>
+          </div>`
+        : '';
 
     const devicesRows =
       details.devices.length > 0
@@ -122,9 +174,9 @@ export class BoardViewManager implements vscode.Disposable {
         : '<tr><td colspan="2" class="muted">No local wiring table loaded. Import a KiCad/Altium design or select a workspace board.</td></tr>';
 
     const runBlock = this.lastRun
-      ? `<div class="card">
+      ? `<div class="card" style="margin-bottom: 14px;">
           <h3>Latest Simulation (${esc(this.lastRun.mode)})</h3>
-          <p><strong>Board:</strong> <code>${esc(this.lastRun.board)}</code> &middot; <strong>Firmware:</strong> <code>${esc(
+          <p><strong>Board:</strong> <code>${esc(boards.displayName(this.lastRun.board))}</code> &middot; <strong>Firmware:</strong> <code>${esc(
             path.basename(this.lastRun.firmware)
           )}</code></p>
           <p><strong>Verdict:</strong> <code>${esc(this.lastRun.verdict)}</code> &middot; <strong>Instructions:</strong> ${esc(
@@ -132,25 +184,31 @@ export class BoardViewManager implements vscode.Disposable {
           )} &middot; <strong>Virtual Time (ns):</strong> ${esc(this.lastRun.virtualTimeNs)}</p>
           ${this.lastRun.consolePreview ? `<pre>${esc(this.lastRun.consolePreview)}</pre>` : ''}
         </div>`
-      : `<div class="card muted">No firmware simulation run yet in this window. Click <strong>Run Firmware Simulation</strong> to execute on virtual silicon.</div>`;
+      : `<div class="card muted" style="margin-bottom: 14px;">No firmware simulation run yet in this window. Click <strong>Run Firmware Simulation</strong> to execute on virtual silicon.</div>`;
 
     this.panel.webview.html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cspSource} data:; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CircuitTwin Live Board View</title>
   <style>
     body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); background: var(--vscode-editor-background); padding: 16px; line-height: 1.45; }
     h1, h2, h3 { margin-top: 0; font-weight: 600; }
     .header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; border-bottom: 1px solid var(--vscode-panel-border); padding-bottom: 12px; }
-    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     button { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: none; padding: 6px 12px; border-radius: 3px; cursor: pointer; font-size: 12px; }
     button:hover { background: var(--vscode-button-hoverBackground); }
     button.secondary { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; margin-bottom: 16px; }
     .card { border: 1px solid var(--vscode-panel-border); border-radius: 4px; padding: 12px; background: var(--vscode-sideBar-background); }
+    .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+    .frame-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .frame-item { margin: 0; border: 1px solid var(--vscode-panel-border); border-radius: 4px; padding: 8px; background: var(--vscode-editor-background); }
+    .frame-item figcaption { font-size: 11px; margin-bottom: 6px; opacity: 0.85; word-break: break-all; }
+    .frame-viewport { overflow: auto; max-height: 360px; text-align: center; background: #0b0f14; padding: 6px; border-radius: 3px; }
+    .fb-img { image-rendering: pixelated; max-width: 100%; transform-origin: top center; transition: transform 0.1s ease-out; }
     table { width: 100%; border-collapse: collapse; font-size: 12px; }
     th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--vscode-panel-border); }
     pre { background: var(--vscode-textBlockQuote-background); padding: 8px; border-radius: 3px; overflow-x: auto; font-size: 12px; }
@@ -162,8 +220,9 @@ export class BoardViewManager implements vscode.Disposable {
   <div class="header">
     <div>
       <h2>${esc(details.name)}</h2>
-      <div class="muted">Board ID: <code>${esc(details.id)}</code> &middot; MCU: <code>${esc(details.mcuPart)}</code>${
-        details.sourceFile ? ` &middot; Source: <code>${esc(details.sourceFile)}</code>` : ''
+      <div class="muted">Board ID: <code>${esc(details.id)}</code>${
+        details.mcuPart ? ` &middot; MCU: <code>${esc(details.mcuPart)}</code>` : ''
+      }${details.sourceFile ? ` &middot; Source: <code>${esc(details.sourceFile)}</code>` : ''
       }</div>
     </div>
     <div class="actions">
@@ -177,6 +236,21 @@ export class BoardViewManager implements vscode.Disposable {
   </div>
 
   ${runBlock}
+  ${artifactsBlock}
+
+  <div class="card" style="margin-bottom: 14px;">
+    <div class="card-head">
+      <h3 style="margin: 0;">Framebuffer Previews (${framePaths.length})</h3>
+      <div class="actions">
+        <button class="secondary" id="zoom-out" title="Zoom out">-</button>
+        <span id="zoom-label" class="muted" style="font-size: 12px;">100%</span>
+        <button class="secondary" id="zoom-in" title="Zoom in">+</button>
+        <button class="secondary" id="zoom-reset" title="Reset zoom">Reset</button>
+        <button class="secondary" data-cmd="refresh">Refresh Frames</button>
+      </div>
+    </div>
+    <div class="frame-grid">${frameCards}</div>
+  </div>
 
   <div class="grid">
     <div class="card">
@@ -210,9 +284,24 @@ export class BoardViewManager implements vscode.Disposable {
     const vscode = acquireVsCodeApi();
     for (const btn of document.querySelectorAll('button[data-cmd]')) {
       btn.addEventListener('click', () => {
-        vscode.postMessage({ command: btn.getAttribute('data-cmd') });
+        vscode.postMessage({
+          command: btn.getAttribute('data-cmd'),
+          path: btn.getAttribute('data-path') || undefined,
+          url: btn.getAttribute('data-url') || undefined,
+        });
       });
     }
+    let zoom = 1;
+    const zoomLabel = document.getElementById('zoom-label');
+    const applyZoom = () => {
+      if (zoomLabel) zoomLabel.textContent = Math.round(zoom * 100) + '%';
+      for (const img of document.querySelectorAll('.fb-img')) {
+        img.style.transform = 'scale(' + zoom + ')';
+      }
+    };
+    document.getElementById('zoom-in')?.addEventListener('click', () => { zoom = Math.min(4, +(zoom + 0.5).toFixed(1)); applyZoom(); });
+    document.getElementById('zoom-out')?.addEventListener('click', () => { zoom = Math.max(0.5, +(zoom - 0.5).toFixed(1)); applyZoom(); });
+    document.getElementById('zoom-reset')?.addEventListener('click', () => { zoom = 1; applyZoom(); });
   </script>
 </body>
 </html>`;
@@ -235,12 +324,9 @@ function loadBoardDetails(): LoadedBoardDetails {
     }
   } else if (folder) {
     const boardsDir = path.join(folder.uri.fsPath, toml?.board?.import_out?.trim() || '.circuittwin/boards');
-    if (fs.existsSync(boardsDir)) {
-      const files = fs.readdirSync(boardsDir).filter((f) => f.endsWith('.board.json')).sort();
-      if (files.length > 0) {
-        boardJsonPath = path.join(boardsDir, files[0]);
-      }
-    }
+    const files = fs.existsSync(boardsDir) ? fs.readdirSync(boardsDir).sort() : [];
+    const file = files.find((f) => (configured ? f === `${configured}.board.json` : f.endsWith('.board.json')));
+    boardJsonPath = file && path.join(boardsDir, file);
   }
 
   if (boardJsonPath) {
@@ -265,7 +351,7 @@ function loadBoardDetails(): LoadedBoardDetails {
       return {
         id: ct.string(doc, 'id') || configured || path.basename(boardJsonPath, '.board.json'),
         name: ct.string(doc, 'name') || ct.string(doc, 'id') || 'Imported Board',
-        mcuPart: ct.string(mcuObj, 'part') || toml?.project?.target_mcu || 'unknown',
+        mcuPart: ct.string(mcuObj, 'part') || toml?.project?.target_mcu || '',
         sourceFile: folder ? path.relative(folder.uri.fsPath, boardJsonPath) : boardJsonPath,
         devices,
         wires,
@@ -277,8 +363,8 @@ function loadBoardDetails(): LoadedBoardDetails {
 
   return {
     id: configured || 'unselected',
-    name: configured ? `Board ${configured}` : 'No Workspace Board Selected',
-    mcuPart: toml?.project?.target_mcu || 'select a board or import CAD',
+    name: configured ? boards.displayName(configured) : 'No Workspace Board Selected',
+    mcuPart: toml?.project?.target_mcu || (configured ? '' : 'select a board or import CAD'),
     devices: [],
     wires: [],
   };
@@ -292,6 +378,103 @@ function describeAttachments(raw: unknown): string {
     .filter((a): a is ct.Json => typeof a === 'object' && a !== null)
     .map((a) => ct.string(a, 'kind') || ct.string(a, 'bus') || 'bus')
     .join(', ');
+}
+
+/** Open the workspace's board, or the start page, in the web app of the signed-in server. */
+async function openWebApp(): Promise<void> {
+  const server = await ct.serverUrl();
+  const board = vscode.workspace.getConfiguration('circuittwin').get<string>('board', '').trim();
+  const page = board && !board.endsWith('.json') ? `/app/boards/${encodeURIComponent(board)}` : '/app';
+  await vscode.env.openExternal(vscode.Uri.parse(`${server}${page}`));
+}
+
+function discoverFramebuffers(): string[] {
+  const found = new Set<string>();
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (folder) {
+    const dirs = [
+      path.join(folder.uri.fsPath, '.circuittwin', 'frames'),
+      path.join(folder.uri.fsPath, '.circuittwin', 'results'),
+      folder.uri.fsPath,
+    ];
+    for (const dir of dirs) {
+      for (const file of scanFilesByExt(dir, '.png', dir === folder.uri.fsPath ? 0 : 2)) {
+        const base = path.basename(file).toLowerCase();
+        if (
+          dir !== folder.uri.fsPath ||
+          base.includes('frame') ||
+          base.includes('display') ||
+          base.includes('screen') ||
+          base.includes('fb')
+        ) {
+          found.add(file);
+        }
+      }
+    }
+  }
+  return [...found]
+    .sort((a, b) => safeMtime(b) - safeMtime(a))
+    .slice(0, 8);
+}
+
+function discoverVcds(lastRun?: LastRunSummary): string[] {
+  const found = new Set<string>();
+  if (lastRun?.vcdPath && fs.existsSync(lastRun.vcdPath)) {
+    found.add(lastRun.vcdPath);
+  }
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (folder) {
+    const dirs = [path.join(folder.uri.fsPath, '.circuittwin'), folder.uri.fsPath];
+    for (const dir of dirs) {
+      for (const file of scanFilesByExt(dir, '.vcd', dir === folder.uri.fsPath ? 0 : 2)) {
+        found.add(file);
+      }
+    }
+  }
+  return [...found]
+    .sort((a, b) => safeMtime(b) - safeMtime(a))
+    .slice(0, 6);
+}
+
+function scanFilesByExt(dir: string, ext: string, maxDepth: number): string[] {
+  if (!fs.existsSync(dir)) {
+    return [];
+  }
+  const results: string[] = [];
+  const walk = (current: string, depth: number) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name === 'node_modules' || entry.name === '.git' || entry.name.startsWith('target')) {
+        continue;
+      }
+      const full = path.join(current, entry.name);
+      if (entry.isFile() && entry.name.toLowerCase().endsWith(ext)) {
+        results.push(full);
+      } else if (entry.isDirectory() && depth < maxDepth) {
+        walk(full, depth + 1);
+      }
+    }
+  };
+  walk(dir, 0);
+  return results;
+}
+
+function safeMtime(filePath: string): number {
+  try {
+    return fs.statSync(filePath).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+function relativeLabel(filePath: string): string {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  return folder ? path.relative(folder.uri.fsPath, filePath) || path.basename(filePath) : path.basename(filePath);
 }
 
 function esc(value: string): string {

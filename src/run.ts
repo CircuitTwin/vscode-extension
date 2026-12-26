@@ -17,6 +17,8 @@ import * as tomlConfig from './tomlConfig';
 
 /** ct is given this long to cancel the run before it is killed. */
 const GRACE_MS = 15_000;
+/** ct itself ends a local run after ten minutes; this only guards against a ct that hangs. */
+const LOCAL_LIMIT_MS = 11 * 60 * 1000;
 
 interface ActiveRun {
   child: ChildProcess;
@@ -72,13 +74,7 @@ export class Runner implements vscode.Disposable {
   async runLocal(boardId?: string): Promise<void> {
     const folder = vscode.workspace.workspaceFolders?.[0];
     const cfg = tomlConfig.loadWorkspaceConfig();
-    const board =
-      boardId?.trim() ||
-      vscode.workspace.getConfiguration('circuittwin').get<string>('board', '').trim() ||
-      cfg?.board?.path?.trim() ||
-      cfg?.board?.id?.trim() ||
-      cfg?.project?.board?.trim() ||
-      (await boards.resolve(boardId));
+    const board = await boards.resolveLocal(boardId, cfg);
     if (!board) {
       return;
     }
@@ -105,8 +101,9 @@ export class Runner implements vscode.Disposable {
     if (cfg?.run?.errata) {
       args.push('--errata', cfg.run.errata);
     }
+    let vcdPath: string | undefined;
     if (cfg?.run?.vcd && folder) {
-      const vcdPath = path.isAbsolute(cfg.run.vcd) ? cfg.run.vcd : path.join(folder.uri.fsPath, cfg.run.vcd);
+      vcdPath = path.isAbsolute(cfg.run.vcd) ? cfg.run.vcd : path.join(folder.uri.fsPath, cfg.run.vcd);
       fs.mkdirSync(path.dirname(vcdPath), { recursive: true });
       args.push('--vcd', vcdPath);
     }
@@ -116,6 +113,10 @@ export class Runner implements vscode.Disposable {
         : path.join(folder.uri.fsPath, cfg.run.trace);
       fs.mkdirSync(path.dirname(tracePath), { recursive: true });
       args.push('--trace', tracePath);
+    }
+    const frames = folder && path.join(folder.uri.fsPath, '.circuittwin', 'frames');
+    if (frames) {
+      args.push('--display-png', frames);
     }
 
     const out = this.output;
@@ -128,7 +129,7 @@ export class Runner implements vscode.Disposable {
       const res = await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
-          title: `Simulating ${path.basename(elf)} on ${board}`,
+          title: `Simulating ${path.basename(elf)} on ${boards.displayName(boardId || board)}`,
           cancellable: true,
         },
         (_progress, token) =>
@@ -136,31 +137,29 @@ export class Runner implements vscode.Disposable {
             cwd: folder?.uri.fsPath,
             token,
             allowNonZeroJson: true,
-            timeoutMs: 120_000,
+            timeoutMs: LOCAL_LIMIT_MS,
           })
       );
 
-      if (res.stderr.trim()) {
-        out.appendLine(res.stderr.trim());
-      }
+      // Asked for on every run, so a board without a display needs no message about it.
+      const messages = res.stderr.split(/\r?\n/).filter((line) => line && !line.includes('no display controller'));
+      messages.forEach((line) => out.appendLine(line));
       const doc = res.json;
       if (!doc) {
         throw new ct.CtError(`ct run exited ${res.exitCode} without JSON output. ${res.stderr.trim()}`);
+      }
+      const failure = ct.errorMessage(doc);
+      if (failure) {
+        out.appendLine(`[error] ${failure}`);
+        throw new ct.CtError(failure);
       }
 
       const anchor = cfg?.filePath ?? elf;
       this.diagnostics?.applyRunResult(anchor, doc);
 
-      const consoleObj = ct.object(doc, 'console');
-      const consoleChunks: string[] = [];
-      if (consoleObj) {
-        for (const [portName, text] of Object.entries(consoleObj)) {
-          if (typeof text === 'string' && text.length > 0) {
-            out.appendLine(`--- ${portName} ---`);
-            out.appendLine(text.trimEnd());
-            consoleChunks.push(`[${portName}]\n${text.trimEnd()}`);
-          }
-        }
+      for (const [port, text] of ct.consoles(doc)) {
+        out.appendLine(`--- ${port} ---`);
+        out.appendLine(text.trimEnd());
       }
 
       const stats = ct.object(doc, 'stats');
@@ -176,7 +175,8 @@ export class Runner implements vscode.Disposable {
         instructions: instr,
         virtualTimeNs: vns,
         mode: 'local',
-        consolePreview: consoleChunks.join('\n').slice(0, 2000),
+        consolePreview: consolePreview(doc),
+        vcdPath,
       });
 
       if (verdictStr === 'pass' || verdictStr === 'completed') {
@@ -204,7 +204,7 @@ export class Runner implements vscode.Disposable {
       await this.stop();
     }
     const cfg = tomlConfig.loadWorkspaceConfig();
-    const board = await boards.resolve(boardId);
+    const board = await boards.resolve(boardId, cfg?.board?.id || cfg?.project?.board);
     if (!board) {
       return;
     }
@@ -224,28 +224,38 @@ export class Runner implements vscode.Disposable {
     out.show(true);
     this.statusBar?.setBusy(`Uploading ${path.basename(elf)}...`);
 
-    const firmware = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `Uploading ${path.basename(elf)}`, cancellable: true },
-      (_progress, token) => ct.call(['firmware', 'upload', elf, '--format', 'elf'], token)
-    );
-    const firmwareId = ct.string(firmware, 'id');
-    if (!firmwareId) {
+    let firmwareId: string;
+    try {
+      const firmware = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `Uploading ${path.basename(elf)}`, cancellable: true },
+        (_progress, token) => ct.call(['firmware', 'upload', elf, '--format', 'elf'], token)
+      );
+      firmwareId = ct.string(firmware, 'id');
+      if (!firmwareId) {
+        throw new ct.CtError('The server did not return a firmware id.');
+      }
+      out.appendLine(`Firmware ${firmwareId} (sha256 ${ct.string(firmware, 'sha256')})`);
+    } catch (e) {
       this.statusBar?.setBusy(undefined);
-      throw new ct.CtError('The server did not return a firmware id.');
+      out.appendLine(`[error] ${(e as Error).message}`);
+      throw e;
     }
-    out.appendLine(`Firmware ${firmwareId} (sha256 ${ct.string(firmware, 'sha256')})`);
 
     const runMs =
       cfg?.run?.max_ms ?? vscode.workspace.getConfiguration('circuittwin').get<number>('runMs', 1000);
     const spec = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'circuittwin-run-')), 'spec.json');
-    fs.writeFileSync(spec, JSON.stringify({ limits: { maxVirtualTimeNs: runMs * 1_000_000 } }));
+    // The one check a run without a suite can make: the firmware raises no fault.
+    fs.writeFileSync(
+      spec,
+      JSON.stringify({ assertions: [{ kind: 'no_fault' }], limits: { maxVirtualTimeNs: runMs * 1_000_000 } })
+    );
     const args = ['run', 'start', '--board', board, '--firmware', firmwareId, '--spec', spec, '--follow'];
     out.appendLine(`Running for ${runMs} ms of virtual time: ${ct.commandLine(args)}`);
     const child = ct.start(args);
     child.stdin?.end();
     const run: ActiveRun = { child, ended: false };
     this.active = run;
-    this.statusBar?.setBusy(`Running on ${board}...`);
+    this.statusBar?.setBusy(`Running on ${boards.displayName(board)}...`);
     void vscode.commands.executeCommand('setContext', 'circuittwin.running', true);
     child.on('error', (e) => out.appendLine(`[error] Cannot start ct: ${e.message}`));
     child.on('close', (code) => {
@@ -302,20 +312,27 @@ export class Runner implements vscode.Disposable {
     if (result) {
       run.ended = true;
       const id = ct.string(result, 'id');
-      const v = ct.string(result, 'verdict') || ct.string(result, 'status');
       out.appendLine(
         `Run ${id}: ${ct.string(result, 'status')}${verdict(result)}. Full results: ct cloud run get ${id}`
       );
-      this.boardView?.recordRun({
-        board,
-        firmware: elf,
-        verdict: v || 'completed',
-        instructions: ct.string(result, 'instructions') || '-',
-        virtualTimeNs: ct.string(result, 'virtualTimeNs') || '-',
-        mode: 'cloud',
-        consolePreview: '',
-      });
+      void this.recordHosted(result, board, elf);
     }
+  }
+
+  /** Give the Board View a finished hosted run and its page on the server. */
+  private async recordHosted(run: ct.Json, board: string, elf: string): Promise<void> {
+    const report = ct.object(run, 'result');
+    const stats = ct.object(report, 'stats');
+    this.boardView?.recordRun({
+      board,
+      firmware: elf,
+      verdict: ct.string(run, 'verdict') || ct.string(run, 'status'),
+      instructions: ct.string(stats, 'instructions') || '-',
+      virtualTimeNs: ct.string(stats, 'virtualTimeNs') || '-',
+      mode: 'cloud',
+      consolePreview: consolePreview(report),
+      runUrl: `${await ct.serverUrl()}/app/runs/${encodeURIComponent(ct.string(run, 'id'))}`,
+    });
   }
 
   /** Cancel the active run on the server, then end ct. */
@@ -343,6 +360,15 @@ export class Runner implements vscode.Disposable {
       clearTimeout(timer);
     }
   }
+}
+
+/** The start of a result's console output, for the Board View. */
+function consolePreview(result: ct.Json | undefined): string {
+  return ct
+    .consoles(result)
+    .map(([port, text]) => `[${port}]\n${text.trimEnd()}`)
+    .join('\n')
+    .slice(0, 2000);
 }
 
 function verdict(value: ct.Json | undefined): string {

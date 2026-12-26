@@ -53,7 +53,7 @@
     },
     "test": {
       "type": "object",
-      "description": "Suite and fault-matrix verification configuration.",
+      "description": "Suite and fault-matrix settings.",
       "additionalProperties": false,
       "properties": {
         "suite": { "type": "string", "description": "Default ct.test-suite/1 YAML/JSON file." },

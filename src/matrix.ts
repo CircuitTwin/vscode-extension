@@ -11,6 +11,10 @@ import { StatusBarManager } from './statusBar';
 import * as tomlConfig from './tomlConfig';
 
 const MATRIX_GLOB = '**/*matrix*.{yaml,yml,json}';
+/** Large matrices take long, hosted ones up to an hour; Cancel ends a run earlier. */
+const MATRIX_LIMIT_MS = 65 * 60 * 1000;
+
+let output: vscode.OutputChannel | undefined;
 
 export async function runFaultMatrix(
   diagnostics: DiagnosticsManager,
@@ -71,14 +75,13 @@ export async function runFaultMatrix(
     args.push('--workers', String(cfg.test.workers));
   }
 
-  const channel = vscode.window.createOutputChannel('CircuitTwin Matrix');
+  const channel = (output ??= vscode.window.createOutputChannel('CircuitTwin Matrix'));
   channel.clear();
   channel.appendLine(`> ct ${args.join(' ')}`);
   channel.show(true);
 
-  statusBar.setBusy('Running fault matrix...');
-  try {
-    const execRes = await vscode.window.withProgress(
+  const execRes = await statusBar.during('Running fault matrix...', () =>
+    vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
         title: `Running fault matrix ${path.basename(matrixPath)}`,
@@ -89,59 +92,54 @@ export async function runFaultMatrix(
           cwd: folder?.uri.fsPath,
           token,
           allowNonZeroJson: true,
-          timeoutMs: 300_000,
+          timeoutMs: MATRIX_LIMIT_MS,
         })
+    )
+  );
+
+  if (execRes.stderr.trim()) {
+    channel.appendLine(execRes.stderr.trim());
+  }
+
+  // The files in outDir may be those of an earlier run, so only what ct printed decides.
+  const report = execRes.json;
+  const failure = report ? ct.errorMessage(report) : `ct ended with exit code ${execRes.exitCode} and no report.`;
+  if (failure) {
+    channel.appendLine(`[error] ${failure}`);
+    throw new ct.CtError(failure);
+  }
+  const sarifPath = path.join(outDir, 'report.sarif');
+  const summaryPath = path.join(outDir, 'summary.md');
+  const diagCount = diagnostics.applyMatrixResult(matrixPath, report, readJsonSafe(sarifPath));
+  statusBar.update();
+  if (fs.existsSync(summaryPath)) {
+    channel.appendLine('');
+    channel.appendLine(fs.readFileSync(summaryPath, 'utf8'));
+  }
+
+  const counts = ct.object(report, 'summary');
+  const cells = ct.string(counts, 'cells');
+  const passed = ct.string(counts, 'passed');
+
+  if (execRes.exitCode === 0) {
+    const btn = await vscode.window.showInformationMessage(
+      `Fault matrix passed: ${passed}/${cells} cells passed.`,
+      'Open Summary'
     );
-
-    if (execRes.stderr.trim()) {
-      channel.appendLine(execRes.stderr.trim());
+    if (btn === 'Open Summary' && fs.existsSync(summaryPath)) {
+      await vscode.window.showTextDocument(vscode.Uri.file(summaryPath));
     }
-
-    const reportPath = path.join(outDir, 'report.json');
-    const sarifPath = path.join(outDir, 'report.sarif');
-    const summaryPath = path.join(outDir, 'summary.md');
-
-    const reportJson =
-      readJsonSafe(reportPath) ?? execRes.json;
-    const sarifJson = readJsonSafe(sarifPath);
-    const diagCount = diagnostics.applyMatrixResult(matrixPath, reportJson, sarifJson);
-
-    if (fs.existsSync(summaryPath)) {
-      channel.appendLine('');
-      channel.appendLine(fs.readFileSync(summaryPath, 'utf8'));
-    } else if (!reportJson) {
-      throw new ct.CtError(`ct test matrix run exited ${execRes.exitCode} without a report.`);
+  } else {
+    const btn = await vscode.window.showWarningMessage(
+      `Fault matrix ${ct.string(report, 'status')}: ${passed}/${cells} cells passed (${diagCount} item(s) in Problems).`,
+      'Open Summary',
+      'Open SARIF'
+    );
+    if (btn === 'Open Summary' && fs.existsSync(summaryPath)) {
+      await vscode.window.showTextDocument(vscode.Uri.file(summaryPath));
+    } else if (btn === 'Open SARIF' && fs.existsSync(sarifPath)) {
+      await vscode.window.showTextDocument(vscode.Uri.file(sarifPath));
     }
-
-    const summaryObj = ct.object(reportJson, 'summary');
-    const counts = ct.object(summaryObj, 'counts');
-    const cells = ct.string(counts, 'cells') || '?';
-    const passed = ct.string(counts, 'passed') || '0';
-    const failed = ct.string(counts, 'failed') || '0';
-
-    if (execRes.exitCode === 0) {
-      const btn = await vscode.window.showInformationMessage(
-        `Fault matrix passed: ${passed}/${cells} cells passed.`,
-        'Open Summary'
-      );
-      if (btn === 'Open Summary' && fs.existsSync(summaryPath)) {
-        await vscode.window.showTextDocument(vscode.Uri.file(summaryPath));
-      }
-    } else {
-      const btn = await vscode.window.showWarningMessage(
-        `Fault matrix completed (exit ${execRes.exitCode}): ${passed}/${cells} passed, ${failed} failed (${diagCount} diagnostic(s)).`,
-        'Open Summary',
-        'Open SARIF'
-      );
-      if (btn === 'Open Summary' && fs.existsSync(summaryPath)) {
-        await vscode.window.showTextDocument(vscode.Uri.file(summaryPath));
-      } else if (btn === 'Open SARIF' && fs.existsSync(sarifPath)) {
-        await vscode.window.showTextDocument(vscode.Uri.file(sarifPath));
-      }
-    }
-  } finally {
-    statusBar.setBusy(undefined);
-    statusBar.update();
   }
 }
 

@@ -14,6 +14,7 @@ import * as vscode from 'vscode';
 export type Json = { [key: string]: unknown };
 
 const CALL_LIMIT_MS = 10 * 60 * 1000;
+const HOSTED_SERVER = 'https://app.circuittwin.ai';
 
 export class CtError extends Error {}
 
@@ -357,6 +358,19 @@ export function object(value: Json | undefined, name: string): Json | undefined 
   return isObject(member) ? member : undefined;
 }
 
+/** The console output of a run result: each port with what it printed. */
+export function consoles(result: Json | undefined): Array<[string, string]> {
+  return Object.entries(object(result, 'console') ?? {}).filter(
+    (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0
+  );
+}
+
+/** The objects in a list member, or none when it is absent or not a list. */
+export function records(value: Json | undefined, name: string): Json[] {
+  const member = value?.[name];
+  return Array.isArray(member) ? member.filter(isObject) : [];
+}
+
 /** Calls `onLine` for every complete line of a stream, and `onEnd` after the last. */
 export function lines(stream: NodeJS.ReadableStream | null, onLine: (line: string) => void, onEnd?: () => void) {
   if (!stream) {
@@ -388,7 +402,8 @@ export async function signInSummary(): Promise<string> {
     const user = object(me, 'user');
     const org = object(me, 'organization');
     const who = string(user, 'email') || string(user, 'name');
-    return `Signed in as ${who} (${string(org, 'name')}). Scopes: ${JSON.stringify(me['scopes'] ?? [])}`;
+    const scopes = Array.isArray(me['scopes']) ? me['scopes'].join(', ') : '';
+    return `Signed in as ${who} (${string(org, 'name')}). Scopes: ${scopes || 'none'}`;
   } catch (e) {
     try {
       const lic = await execLocal(['--json', 'licence', 'status'], { allowNonZeroJson: true, timeoutMs: 10_000 });
@@ -401,8 +416,155 @@ export async function signInSummary(): Promise<string> {
     } catch {
       // Ignore offline licence fallback error and report original sign-in message.
     }
-    return `Not linked: ${(e as Error).message}. Use CircuitTwin: Sign In with a token that has the runs and gdb scopes.`;
+    return `Not signed in: ${(e as Error).message}. Use CircuitTwin: Sign In.`;
   }
+}
+
+/** The server whose web pages belong to this sign-in: circuittwin.server, else the one ct uses. */
+export async function serverUrl(): Promise<string> {
+  const configured = setting('server', '').trim() || (process.env.CT_SERVER ?? '').trim();
+  const server = configured || string(await signIn(), 'server') || HOSTED_SERVER;
+  return server.replace(/\/+$/, '');
+}
+
+/** The stored sign-in (`{"server":...,"me":{...}}`), or undefined without one. */
+async function signIn(): Promise<Json | undefined> {
+  try {
+    return (await execLocal(['--json', 'login', '--status'], { timeoutMs: 30_000 })).json;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface DeviceLoginPrompt {
+  userCode: string;
+  verificationUri: string;
+  verificationUriComplete?: string;
+  expiresIn?: number;
+}
+
+/**
+ * Link this computer to a CircuitTwin account using RFC 8628 device
+ * authorization (`ct --json login --device --server <url>`). Calls `onPrompt`
+ * as soon as the CLI emits the user code and verification URL, then resolves
+ * once the browser approval finishes.
+ */
+export function loginDevice(
+  server: string,
+  onPrompt: (prompt: DeviceLoginPrompt) => void,
+  token?: vscode.CancellationToken
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let child: ChildProcess;
+    try {
+      child = spawn(executable(), ['--json', 'login', '--device', '--server', server], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } catch (e) {
+      reject(e);
+      return;
+    }
+
+    let out = '';
+    let err = '';
+    let prompted = false;
+    let settled = false;
+    let textUrl = '';
+    let textCode = '';
+
+    const fail = (message: string) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      cancelled?.dispose();
+      child.kill();
+      reject(new CtError(message));
+    };
+
+    const emitPrompt = (prompt: DeviceLoginPrompt) => {
+      if (prompted) {
+        return;
+      }
+      prompted = true;
+      onPrompt(prompt);
+    };
+
+    const inspectLine = (line: string) => {
+      const obj = parse(line);
+      if (obj) {
+        const userCode = string(obj, 'userCode') || string(obj, 'user_code');
+        const verificationUri =
+          string(obj, 'verificationUri') || string(obj, 'verification_uri') || string(obj, 'url');
+        const verificationUriComplete =
+          string(obj, 'verificationUriComplete') || string(obj, 'verification_uri_complete') || undefined;
+        if (userCode && (verificationUri || verificationUriComplete)) {
+          const rawExp = obj['expiresIn'] ?? obj['expires_in'];
+          emitPrompt({
+            userCode,
+            verificationUri: verificationUri || verificationUriComplete || server,
+            verificationUriComplete,
+            expiresIn: typeof rawExp === 'number' ? rawExp : undefined,
+          });
+        }
+        return;
+      }
+      const urlMatch = line.match(/https?:\/\/\S+/);
+      if (urlMatch) {
+        textUrl = urlMatch[0].replace(/[.,)\]]+$/, '');
+      }
+      const codeMatch = line.match(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/);
+      if (codeMatch) {
+        textCode = codeMatch[1];
+      }
+      if (textUrl && textCode) {
+        emitPrompt({ userCode: textCode, verificationUri: textUrl });
+      }
+    };
+
+    const timer = setTimeout(() => fail('Device sign-in timed out after 15 minutes.'), 15 * 60_000);
+    const cancelled = token?.onCancellationRequested(() => fail('Device sign-in was cancelled.'));
+
+    child.on('error', (e) => fail(`Cannot start ct: ${e.message}`));
+    lines(child.stdout, (line) => {
+      out += `${line}\n`;
+      inspectLine(line);
+    });
+    lines(child.stderr, (line) => {
+      err += `${line}\n`;
+      inspectLine(line);
+    });
+
+    child.on('close', (code) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      cancelled?.dispose();
+      const result = lastJson(out);
+      if (!result) {
+        reject(new CtError(`ct login --device returned no result (exit ${code}). ${err.trim()}`));
+        return;
+      }
+      const failure = errorMessage(result);
+      if (failure) {
+        reject(new CtError(failure));
+        return;
+      }
+      if (code !== 0) {
+        reject(new CtError(`ct login --device exited ${code}. ${err.trim()}`));
+        return;
+      }
+      const email =
+        string(object(object(result, 'me'), 'user'), 'email') ||
+        string(object(result, 'user'), 'email') ||
+        'authenticated user';
+      resolve(`${email} on ${string(result, 'server') || server}`);
+    });
+  });
 }
 
 /**
